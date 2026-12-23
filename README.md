@@ -18,7 +18,7 @@ npm run build
 
 ## Data and privacy
 
-Tasks, notes, lessons, timer sessions, theme, profile name, and timer preference are saved in this browser's local storage. Nothing is sent to a StudyNest server. Use **Settings → Export data** to download a JSON backup. Clearing browser storage removes this local data.
+Tasks, notes, lessons, timer sessions, the active focus timer, theme, profile name, and timer preference are saved in this browser's local storage. A running timer uses its saved end time, so it remains accurate if the tab is refreshed or backgrounded. Nothing is sent to a StudyNest server. Use **Settings → Export data** to download a JSON backup, or **Import backup** to restore one; importing replaces the current data after confirmation. Backups exported by the previous StudyNest version are also supported. Clearing browser storage removes this local data.
 
 ## Deploy
 

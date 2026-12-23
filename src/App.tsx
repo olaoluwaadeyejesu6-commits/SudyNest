@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import {
   ArrowDownUp, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronLeft,
   ChevronRight, Circle, Clock3, Coffee, Download, Ellipsis, FileText, Flame,
   GraduationCap, LayoutDashboard, ListChecks, Moon, NotebookPen,
-  Plus, Search, Settings, Sun, Timer, Trash2, TrendingUp, X,
+  Plus, Search, Settings, Sun, Timer, Trash2, TrendingUp, Upload, X,
 } from 'lucide-react'
 import './App.css'
 
@@ -13,6 +13,18 @@ type Note = { id: string; title: string; subject: string; content: string; updat
 type Lesson = { id: string; subject: string; day: number; start: string; end: string; room: string }
 type Session = { id: string; minutes: number; date: string; taskId?: string }
 type Theme = 'light' | 'dark'
+type SavedTimer = { deadline: number | null; remainingSeconds: number; sessionMinutes: number; taskId: string }
+type StudyNestBackup = {
+  version: 1
+  tasks: Task[]
+  notes: Note[]
+  lessons: Lesson[]
+  sessions: Session[]
+  theme: Theme
+  studentName: string
+  focusMinutes: number
+  timer: SavedTimer
+}
 
 const navigation: { name: Page; icon: typeof LayoutDashboard }[] = [
   { name: 'Dashboard', icon: LayoutDashboard },
@@ -32,6 +44,37 @@ const todayISO = () => localDateISO(new Date())
 const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 const prettyDate = (date: string) => date ? new Date(`${date}T12:00:00`).toLocaleDateString('en', { month: 'short', day: 'numeric' }) : 'No date'
 const dayIndexToday = (date = new Date()) => (date.getDay() + 6) % 7
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function isStudyNestBackup(value: unknown): value is StudyNestBackup {
+  if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.tasks) || !Array.isArray(value.notes)
+    || !Array.isArray(value.lessons) || !Array.isArray(value.sessions) || !isRecord(value.timer)) return false
+  const validTasks = value.tasks.every((task) => isRecord(task)
+    && typeof task.id === 'string' && typeof task.title === 'string' && typeof task.subject === 'string'
+    && typeof task.dueDate === 'string' && typeof task.description === 'string' && typeof task.completed === 'boolean'
+    && (task.completedAt === undefined || typeof task.completedAt === 'string'))
+  const validNotes = value.notes.every((note) => isRecord(note)
+    && typeof note.id === 'string' && typeof note.title === 'string' && typeof note.subject === 'string'
+    && typeof note.content === 'string' && typeof note.updatedAt === 'string' && !Number.isNaN(Date.parse(note.updatedAt)))
+  const validLessons = value.lessons.every((lesson) => isRecord(lesson)
+    && typeof lesson.id === 'string' && typeof lesson.subject === 'string' && Number.isInteger(lesson.day)
+    && Number(lesson.day) >= 0 && Number(lesson.day) <= 6 && typeof lesson.room === 'string'
+    && typeof lesson.start === 'string' && /^\d{2}:\d{2}$/.test(lesson.start)
+    && typeof lesson.end === 'string' && /^\d{2}:\d{2}$/.test(lesson.end))
+  const validSessions = value.sessions.every((session) => isRecord(session)
+    && typeof session.id === 'string' && Number.isInteger(session.minutes) && Number(session.minutes) > 0
+    && typeof session.date === 'string' && !Number.isNaN(Date.parse(session.date))
+    && (session.taskId === undefined || typeof session.taskId === 'string'))
+  const timer = value.timer
+  const validTimer = (timer.deadline === null || (typeof timer.deadline === 'number' && Number.isFinite(timer.deadline)))
+    && Number.isInteger(timer.remainingSeconds) && Number(timer.remainingSeconds) >= 0
+    && Number.isInteger(timer.sessionMinutes) && Number(timer.sessionMinutes) >= 1 && Number(timer.sessionMinutes) <= 180
+    && typeof timer.taskId === 'string'
+  return validTasks && validNotes && validLessons && validSessions && validTimer
+    && (value.theme === 'light' || value.theme === 'dark')
+    && typeof value.studentName === 'string'
+    && Number.isInteger(value.focusMinutes) && Number(value.focusMinutes) >= 1 && Number(value.focusMinutes) <= 180
+}
 
 function usePersistentState<T>(key: string, fallback: T) {
   const [initial] = useState(() => {
@@ -66,7 +109,12 @@ function App() {
   const [theme, setTheme, themeError] = usePersistentState<Theme>('studynest-theme', 'light')
   const [studentName, setStudentName, nameError] = usePersistentState('studynest-name', 'Alex')
   const [focusMinutes, setFocusMinutes] = usePersistentState('studynest-focus-minutes', 25)
+  const [timer, setTimer, timerError] = usePersistentState<SavedTimer>('studynest-timer', {
+    deadline: null, remainingSeconds: focusMinutes * 60, sessionMinutes: focusMinutes, taskId: '',
+  })
   const [storageMessage, setStorageMessage] = useState('')
+  const [backupError, setBackupError] = useState('')
+  const importInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
 
@@ -80,30 +128,38 @@ function App() {
   const [noteSubject, setNoteSubject] = useState('All subjects')
   const [selectedDay, setSelectedDay] = useState(dayIndexToday())
   const [timetableMode, setTimetableMode] = useState<'Week' | 'Day'>('Week')
-  const [secondsLeft, setSecondsLeft] = useState(focusMinutes * 60)
-  const [timerRunning, setTimerRunning] = useState(false)
   const [timerTask, setTimerTask] = useState('')
+  const [clockNow, setClockNow] = useState(() => Date.now())
+  const completedDeadlines = useRef(new Set<number>())
+  const timerRunning = timer.deadline !== null
+  const secondsLeft = timerRunning
+    ? Math.max(0, Math.ceil((timer.deadline! - clockNow) / 1000))
+    : timer.remainingSeconds
 
   useEffect(() => {
-    if (!timerRunning) return
+    if (timer.deadline === null) return
+    const deadline = timer.deadline
     const interval = window.setInterval(() => {
-      setSecondsLeft((seconds) => {
-        if (seconds <= 1) {
-          setTimerRunning(false)
-          setSessions((current) => [...current, { id: makeId(), minutes: focusMinutes, date: new Date().toISOString(), taskId: timerTask || undefined }])
-          return 0
-        }
-        return seconds - 1
-      })
+      const currentTime = Date.now()
+      setClockNow(currentTime)
+      if (currentTime < deadline || completedDeadlines.current.has(deadline)) return
+      completedDeadlines.current.add(deadline)
+      setTimer((current) => current.deadline === deadline
+        ? { ...current, deadline: null, remainingSeconds: 0, taskId: '' }
+        : current)
+      setSessions((current) => [...current, {
+        id: makeId(), minutes: timer.sessionMinutes, date: new Date(deadline).toISOString(),
+        taskId: timer.taskId || undefined,
+      }])
     }, 1000)
     return () => window.clearInterval(interval)
-  }, [timerRunning, focusMinutes, setSessions, timerTask])
+  }, [timer.deadline, timer.sessionMinutes, timer.taskId, setSessions, setTimer])
 
   const todayTasks = tasks.filter((task) => task.dueDate === todayISO())
   const openTasks = tasks.filter((task) => !task.completed)
   const completedTasks = tasks.filter((task) => task.completed)
   const totalFocused = sessions.reduce((sum, session) => sum + session.minutes, 0)
-  const errors = [taskError, noteError, lessonError, sessionError, themeError, nameError].filter(Boolean)
+  const errors = [taskError, noteError, lessonError, sessionError, themeError, nameError, timerError].filter(Boolean)
 
   function saveTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -165,14 +221,81 @@ function App() {
     setLessonModal(false)
   }
   function exportData() {
-    const data = { tasks, notes, lessons, sessions, theme, studentName, focusMinutes }
+    const data: StudyNestBackup = { version: 1, tasks, notes, lessons, sessions, theme, studentName, focusMinutes, timer }
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
     const link = document.createElement('a')
     link.href = url
     link.download = 'studynest-backup.json'
     link.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
     setStorageMessage('Your StudyNest backup has been downloaded.')
+    setBackupError('')
+  }
+  function importBackup(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0]
+    event.currentTarget.value = ''
+    if (!file) return
+    const reader = new FileReader()
+    reader.onerror = () => setBackupError('Could not read that file. Please try selecting it again.')
+    reader.onload = () => {
+      try {
+        const parsed: unknown = JSON.parse(String(reader.result))
+        const normalized = isRecord(parsed) && parsed.version === undefined && parsed.timer === undefined
+          && Number.isInteger(parsed.focusMinutes)
+          ? {
+            ...parsed,
+            version: 1,
+            timer: {
+              deadline: null,
+              remainingSeconds: Number(parsed.focusMinutes) * 60,
+              sessionMinutes: Number(parsed.focusMinutes),
+              taskId: '',
+            },
+          }
+          : parsed
+        if (!isStudyNestBackup(normalized)) {
+          setBackupError('This file is not a valid StudyNest backup. Your current data has not been changed.')
+          return
+        }
+        if (!window.confirm('Restore this backup? It will replace the tasks, notes, timetable, settings, and sessions currently saved in this browser.')) return
+        setTasks(normalized.tasks)
+        setNotes(normalized.notes)
+        setLessons(normalized.lessons)
+        setSessions(normalized.sessions)
+        setTheme(normalized.theme)
+        setStudentName(normalized.studentName)
+        setFocusMinutes(normalized.focusMinutes)
+        setTimer(normalized.timer)
+        setTimerTask(normalized.timer.taskId)
+        setStorageMessage('Your StudyNest backup has been restored.')
+        setBackupError('')
+      } catch {
+        setBackupError('This file could not be parsed as a StudyNest backup. Your current data has not been changed.')
+      }
+    }
+    reader.readAsText(file)
+  }
+  function startTimer() {
+    const remainingSeconds = secondsLeft || focusMinutes * 60
+    setTimer({
+      deadline: Date.now() + remainingSeconds * 1000,
+      remainingSeconds,
+      sessionMinutes: focusMinutes,
+      taskId: timerTask || timer.taskId,
+    })
+  }
+  function pauseTimer() {
+    if (timer.deadline === null) return
+    const remainingSeconds = Math.max(0, Math.ceil((timer.deadline - Date.now()) / 1000))
+    setTimer({ ...timer, deadline: null, remainingSeconds })
+  }
+  function resetTimer() {
+    setTimer({ deadline: null, remainingSeconds: focusMinutes * 60, sessionMinutes: focusMinutes, taskId: '' })
+    setTimerTask('')
+  }
+  function updateFocusMinutes(value: number) {
+    setFocusMinutes(value)
+    if (timer.deadline === null) setTimer({ ...timer, remainingSeconds: value * 60, sessionMinutes: value })
   }
 
   const pageTitles: Record<Page, string> = {
@@ -209,6 +332,8 @@ function App() {
         <section className="page-body">
           {errors.length > 0 && <div className="storage-error" role="alert">{errors.join(' ')}</div>}
           {storageMessage && <div className="success-message" role="status">{storageMessage}<button onClick={() => setStorageMessage('')} aria-label="Dismiss message"><X size={15} /></button></div>}
+          {backupError && <div className="storage-error" role="alert">{backupError}<button onClick={() => setBackupError('')} aria-label="Dismiss error"><X size={15} /></button></div>}
+          <input ref={importInput} className="file-input-hidden" type="file" accept=".json,application/json" aria-hidden="true" tabIndex={-1} onChange={importBackup} />
           {page === 'Dashboard' && <DashboardPage
             now={now} name={studentName} tasks={tasks} todayTasks={todayTasks} openTasks={openTasks} completedTasks={completedTasks}
             sessions={sessions} totalFocused={totalFocused} lessons={lessons}
@@ -227,19 +352,20 @@ function App() {
             onAdd={() => setNoteModal(null)} onEdit={setNoteModal} onRemove={(id) => setNotes((items) => items.filter((item) => item.id !== id))}
           />}
           {page === 'Study Timer' && <TimerPage
-            focusMinutes={focusMinutes} secondsLeft={secondsLeft} running={timerRunning} sessions={sessions}
-            openTasks={openTasks} selectedTask={timerTask} onTask={setTimerTask} onStart={() => setTimerRunning(true)}
-            onPause={() => setTimerRunning(false)} onReset={() => { setTimerRunning(false); setSecondsLeft(focusMinutes * 60) }}
+            focusMinutes={timer.sessionMinutes} secondsLeft={secondsLeft} running={timerRunning} sessions={sessions}
+            openTasks={openTasks} selectedTask={timerRunning ? timer.taskId : timerTask || timer.taskId} onTask={setTimerTask} onStart={startTimer}
+            onPause={pauseTimer} onReset={resetTimer}
             onNavigate={setPage}
           />}
           {page === 'My Progress' && <ProgressPage tasks={tasks} sessions={sessions} />}
           {page === 'Settings' && <SettingsPage
             name={studentName} onName={setStudentName} theme={theme} onTheme={setTheme}
-            focusMinutes={focusMinutes} onFocusMinutes={(value) => { setFocusMinutes(value); if (!timerRunning) setSecondsLeft(value * 60) }}
-            onExport={exportData}
+            focusMinutes={focusMinutes} onFocusMinutes={updateFocusMinutes}
+            onExport={exportData} onImport={() => importInput.current?.click()}
             onClear={() => {
               if (!window.confirm('Delete all your StudyNest tasks, notes, timetable and study sessions? This cannot be undone.')) return
               setTasks([]); setNotes([]); setLessons([]); setSessions([])
+              resetTimer()
               setStorageMessage('Your study data has been cleared.')
             }}
           />}
@@ -378,7 +504,7 @@ function TimerPage({ focusMinutes, secondsLeft, running, sessions, openTasks, se
   const todaySessions = sessions.filter((session) => localDateISO(new Date(session.date)) === todayISO())
   return <><SectionHeading eyebrow="MAKE SPACE TO FOCUS" title="Study Timer" subtitle="One focused moment can make all the difference." />
     <div className="timer-layout"><div className="panel timer-panel"><div className="timer-mode"><span className="mode-dot" /> FOCUS SESSION</div><div className="timer-circle" style={{ '--timer-progress': `${progress}%` } as React.CSSProperties}><div className="timer-inner"><span className="timer-digits">{display}</span><span className="timer-caption">{running ? 'You’re doing great' : secondsLeft === 0 ? 'Session complete!' : 'Time to focus'}</span></div></div>
-      {openTasks.length > 0 && <label className="timer-task-select">What are you working on?<select value={selectedTask} onChange={(e) => onTask(e.target.value)}><option value="">Just focusing</option>{openTasks.map((task) => <option value={task.id} key={task.id}>{task.title}</option>)}</select></label>}
+      {openTasks.length > 0 && <label className="timer-task-select">What are you working on?<select value={selectedTask} disabled={running} onChange={(e) => onTask(e.target.value)}><option value="">Just focusing</option>{openTasks.map((task) => <option value={task.id} key={task.id}>{task.title}</option>)}</select></label>}
       <div className="timer-controls">{running ? <button className="btn btn-primary timer-main-btn" onClick={onPause}>Pause</button> : <button className="btn btn-primary timer-main-btn" onClick={onStart}>{secondsLeft === 0 ? 'Start another session' : 'Start focusing'}</button>}<button className="btn btn-ghost" onClick={onReset}>Reset</button></div><p className="timer-tip"><Coffee size={15} /> A short break after each session can help you recharge.</p></div>
       <aside className="timer-side"><div className="panel session-today"><span className="eyebrow">TODAY, AT YOUR PACE</span><h2>{todaySessions.length} session{todaySessions.length === 1 ? '' : 's'} complete</h2><p>{todaySessions.reduce((sum, session) => sum + session.minutes, 0)} minutes of focused study today.</p><div className="session-dots">{Array.from({ length: Math.max(4, todaySessions.length) }, (_, i) => <span className={i < todaySessions.length ? 'filled' : ''} key={i}><Check size={13} /></span>)}</div></div><div className="panel timer-history"><div className="panel-heading"><div><span className="eyebrow">RECENTLY</span><h2>Your sessions</h2></div></div>{sessions.length ? sessions.slice(-5).reverse().map((session) => <div className="session-row" key={session.id}><span className="session-check"><Check size={13} /></span><span><strong>{session.minutes} minute focus</strong><small>{new Date(session.date).toLocaleDateString('en', { month: 'short', day: 'numeric' })}</small></span></div>) : <div className="mini-empty"><span>Complete your first session and it’ll appear here.</span></div>}<button className="text-link" onClick={() => onNavigate('My Progress')}>See your progress <ArrowRight size={14} /></button></div></aside></div>
   </>
@@ -403,16 +529,16 @@ function ProgressPage({ tasks, sessions }: { tasks: Task[]; sessions: Session[] 
   </>
 }
 
-function SettingsPage({ name, onName, theme, onTheme, focusMinutes, onFocusMinutes, onExport, onClear }: {
+function SettingsPage({ name, onName, theme, onTheme, focusMinutes, onFocusMinutes, onExport, onImport, onClear }: {
   name: string; onName: (name: string) => void; theme: Theme; onTheme: (theme: Theme) => void; focusMinutes: number
-  onFocusMinutes: (minutes: number) => void; onExport: () => void; onClear: () => void
+  onFocusMinutes: (minutes: number) => void; onExport: () => void; onImport: () => void; onClear: () => void
 }) {
   return <><SectionHeading eyebrow="MAKE IT FEEL LIKE YOURS" title="Settings" subtitle="A few small touches to make your study space feel right." />
     <div className="settings-layout"><div className="settings-main">
       <div className="panel settings-card"><div className="settings-card-heading"><span className="settings-icon lavender"><GraduationCap size={18} /></span><span><h2>Your profile</h2><p>Just the basics. Your details stay on this device.</p></span></div><label className="setting-field">What should we call you?<input value={name} maxLength={40} onChange={(e) => onName(e.target.value)} /></label></div>
       <div className="panel settings-card"><div className="settings-card-heading"><span className="settings-icon peach"><Sun size={18} /></span><span><h2>Look & feel</h2><p>Choose the atmosphere that works for you.</p></span></div><div className="theme-options"><button className={`theme-option ${theme === 'light' ? 'chosen' : ''}`} onClick={() => onTheme('light')}><span className="theme-preview light-preview"><Sun size={18} /></span><span><strong>Light</strong><small>Bright and clear</small></span>{theme === 'light' && <CheckCircle2 size={18} />}</button><button className={`theme-option ${theme === 'dark' ? 'chosen' : ''}`} onClick={() => onTheme('dark')}><span className="theme-preview dark-preview"><Moon size={18} /></span><span><strong>Dark</strong><small>Easy on the eyes</small></span>{theme === 'dark' && <CheckCircle2 size={18} />}</button></div></div>
       <div className="panel settings-card"><div className="settings-card-heading"><span className="settings-icon mint"><Timer size={18} /></span><span><h2>Focus timer</h2><p>Set the length of your focus sessions.</p></span></div><label className="setting-field">Session length <span className="duration-input"><input type="number" min={1} max={180} value={focusMinutes} onChange={(e) => onFocusMinutes(Math.max(1, Math.min(180, Number(e.target.value) || 1)))} /><span>minutes</span></span></label></div>
-      <div className="panel settings-card data-card"><div className="settings-card-heading"><span className="settings-icon blue"><Download size={18} /></span><span><h2>Your data</h2><p>Take a copy of your study space or start fresh.</p></span></div><div className="data-actions"><div><strong>Download a backup</strong><p>Save your tasks, notes, timetable and sessions to a JSON file.</p></div><button className="btn btn-secondary" onClick={onExport}><Download size={15} /> Export data</button></div><div className="data-actions danger-action"><div><strong>Clear all study data</strong><p>Remove your saved tasks, notes, timetable and focus sessions.</p></div><button className="btn btn-danger" onClick={onClear}><Trash2 size={15} /> Clear data</button></div></div>
+      <div className="panel settings-card data-card"><div className="settings-card-heading"><span className="settings-icon blue"><Download size={18} /></span><span><h2>Your data</h2><p>Take a copy of your study space or start fresh.</p></span></div><div className="data-actions"><div><strong>Download a backup</strong><p>Save your tasks, notes, timetable and sessions to a JSON file.</p></div><div className="data-buttons"><button className="btn btn-secondary" onClick={onExport}><Download size={15} /> Export data</button><button className="btn btn-ghost" onClick={onImport}><Upload size={15} /> Import backup</button></div></div><div className="data-actions danger-action"><div><strong>Clear all study data</strong><p>Remove your saved tasks, notes, timetable and focus sessions.</p></div><button className="btn btn-danger" onClick={onClear}><Trash2 size={15} /> Clear data</button></div></div>
     </div><aside className="settings-aside"><div className="panel privacy-panel"><span className="privacy-lock">⌑</span><h3>Your space is yours</h3><p>Your data is saved locally in this browser. StudyNest doesn’t send your personal information anywhere.</p><span className="privacy-badge"><CheckCircle2 size={13} /> PRIVATE BY DESIGN</span></div><div className="panel about-panel"><span className="eyebrow">ABOUT STUDYNEST</span><h3>A little more room to grow.</h3><p>Made for students, one small step at a time.</p><div className="about-brand"><span className="brand-icon"><GraduationCap size={18} /></span><strong>study<span className="brand-accent">nest</span></strong></div><small>VERSION 1.0.0</small></div></aside></div>
   </>
 }

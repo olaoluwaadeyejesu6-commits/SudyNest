@@ -535,10 +535,12 @@
 .duration-input input { width: 55px; color: var(--ink); background: transparent; border: 0; outline: 0; font: inherit; font-size: 10px; }
 .duration-input span { color: #9996a2; font-size: 9px; }
 .data-actions { min-height: 53px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); }
+.data-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
 .data-actions > div { display: grid; gap: 4px; }
 .data-actions strong { color: var(--ink); font-size: 9px; }
 .data-actions p { color: #a09da7; font-size: 8px; }
 .data-actions .btn { min-height: 30px; padding: 0 9px; white-space: nowrap; font-size: 9px; }
+.file-input-hidden { display: none; }
 .danger-action strong { color: #bb6569; }
 .privacy-panel { padding: 20px; background: linear-gradient(150deg, #f3f0ff, var(--surface)); }
 :root[data-theme='dark'] .privacy-panel { background: linear-gradient(150deg, #342f46, var(--surface)); }
@@ -554,7 +556,8 @@
 .about-panel > small { color: #aaa7b1; font-size: 7px; letter-spacing: 1px; }
 
 .storage-error, .success-message { margin-bottom: 14px; padding: 10px 13px; border-radius: 8px; font-size: 10px; }
-.storage-error { color: #ad5557; background: #fff2f1; border: 1px solid #f5d8d6; }
+.storage-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #ad5557; background: #fff2f1; border: 1px solid #f5d8d6; }
+.storage-error button { display: grid; place-items: center; color: inherit; background: transparent; border: 0; }
 .success-message { display: flex; justify-content: space-between; align-items: center; color: #4d876c; background: #edf7f0; border: 1px solid #dcefe2; }
 .success-message button { display: grid; place-items: center; color: inherit; background: transparent; border: 0; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 20; padding: 20px; display: grid; place-items: center; background: #211d2b88; backdrop-filter: blur(3px); animation: fade-in .16s ease; }
@@ -664,6 +667,7 @@
   .data-actions { align-items: flex-start; padding: 10px 0; }
   .data-actions p { max-width: 200px; line-height: 1.5; }
   .data-actions .btn { padding: 0 7px; font-size: 8px; }
+  .data-buttons { flex-direction: column; }
   .form-row { grid-template-columns: 1fr; gap: 13px; }
 }
 @media (prefers-reduced-motion: reduce) {
